@@ -1,9 +1,10 @@
-import { _, MCFunction, Macro as $, say, DataVariable, Variable } from "sandstone";
-import { Lang } from "./lang";
-import type { Schema as L } from './lang/schema';
+import { _, MCFunction, Macro as $, say, DataVariable, Variable, Score, DataPointClass, tellraw } from "sandstone";
+import { Lang, Translation } from "./lang";
+import SOURCELANG from './lang/en_us.ts';
 
-await Lang.load(Lang.url(), 'lang', ['en_us', "fr_fr", "zh_cn"]);
+const lang = await Lang.get(import.meta.url, SOURCELANG, ['en_us', 'fr_fr']);
 
 MCFunction('test', () => {
-  Lang.emit<L>(t => say(t.welcome));
+  const a = lang.load("b");
+  tellraw('@p', a);
 })

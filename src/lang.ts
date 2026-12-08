@@ -1,6 +1,6 @@
-import { _, execute, MCFunction, Objective, scoreboard } from "sandstone";
+import { _, Data, DataPointClass, defaultNamespace, Macro as $, Objective, Score, MCFunction, raw, functionCmd, NBT } from "sandstone";
 
-const ALL_LANGS = [
+export const LANGUAGES = [
   'en_us',
   'fr_fr',
   'ru_ru',
@@ -14,108 +14,110 @@ const ALL_LANGS = [
   'ja_jp',
 ] as const;
 
+type LangFunction = (...args: any[]) => unknown;
+export type Translation = Record<string, string | LangFunction>
+export type Language = typeof LANGUAGES[number];
 
-export type LangName = typeof ALL_LANGS[number];
-export type Source = Record<string, unknown>;
-export type Translated<T extends Source> = { [K in keyof T]: T[K] };
-
-type SameLength<A extends unknown[], B extends unknown[]> =
-  A['length'] extends B['length']
-  ? B['length'] extends A['length']
-  ? true
-  : false
-  : false;
-
-type CheckFunctions<T, U> = {
-  [K in keyof T]:
-  T[K] extends (...args: infer A) => unknown
-  ? K extends keyof U
-  ? U[K] extends (...args: infer B) => unknown
-  ? SameLength<A, B> extends true ? unknown : never
-  : never
-  : never
-  : unknown;
-};
-
-export const defineTranslation = <T extends Source>() =>
-  <U extends T>(
-    translation: U
-      & CheckFunctions<T, U>
-      & (Exclude<keyof U, keyof T> extends never ? unknown : never)
-  ): U => translation;
-
-export const field = <T>() => null as unknown as T;
-export const LangString = field<string>();
-export const LangLiteral = <Args extends unknown[], L>() =>
-  field<(...args: Args) => L>();
-
-const INDEXER: Record<LangName, number> = Object.fromEntries(
-  ALL_LANGS.map((lang, index) => [lang, index])
-) as { readonly [K in LangName]: number };
-
-export class Lang {
-  public static scoreName = 'global.lang';
-  private static cache: Partial<Record<LangName, Source>> = {};
-  private static langs: readonly LangName[];
-  public static score = Objective.get(Lang.scoreName)('@p');
-
-  public static url = () => import.meta.url;
-
-  public static async load(callerUrl: string, folder: string = '.', langs: readonly LangName[] = ALL_LANGS): Promise<void> {
-    const { schema } = await import('./lang/schema');
-    const callerPath = new URL('.', callerUrl).pathname;
-
-    for (const lang of langs) {
-      const file = `${callerPath + folder}/${lang}.ts`;
-
-      let module: { default?: unknown };
-      try {
-        module = await import(file);
-      } catch (error) {
-        throw new Error(`Unable to load language "${lang}" from ${file}`, { cause: error });
-      }
-
-      if (!module.default || typeof module.default !== 'object' || Array.isArray(module.default)) {
-        throw new Error(`Language "${lang}" must export a default translation object.`);
-      }
-
-      this.cache[lang] = module.default as Source;
-    }
-
-    for (const lang of langs) {
-      const translation = this.cache[lang];
-      if (!translation) continue;
-
-      const missing = Object.keys(schema).filter(key => !(key in translation)).map(e => `"${e}"`);
-      const extra = Object.keys(translation).filter(key => !(key in schema)).map(e => `"${e}"`);
+const NAMESPACE = defaultNamespace.toString();
 
 
-      if (missing.length || extra.length) {
-        const problems = [
-          missing.length ? `missing: [${missing.join(', ')}]` : '',
-          extra.length ? `unexpected: [${extra.join(', ')}]` : '',
-        ].filter(Boolean);
-        throw new Error(`Invalid "${lang}" translation. (${problems.join('; ')}).`);
-      }
-    }
+type LoadArgs<T> =
+  T extends LangFunction ? Parameters<T> : [];
 
-    this.langs = langs;
 
-    MCFunction('__lib/lang/load', () => {
-      scoreboard.objectives.add(this.scoreName, 'dummy');
-      execute.as('@a').run(() => this.score.add(0));
+export class Lang<S extends Translation> {
+  private static initialized = false;
+  private static st = Data('storage', `${NAMESPACE}:lib`, 'lang');
+  private static dict = this.st.select('dict');
+  private static temp = this.st.select('temp');
+  private static index = Lang.st.select('index');
+
+  private static langSelected = Objective.create('global.lang', undefined, undefined, { useDefaultNamespace: false })('@p');
+
+  private source: S;
+  private path: URL;
+  private languages: readonly Language[];
+  private data!: Record<string, Translation>;
+
+  private constructor(path: string, sourceLang: S, translations: Record<string, Translation>, languages: readonly Language[]) {
+    this.source = sourceLang;
+    this.data = translations;
+    this.languages = languages;
+    this.path = new URL('./lang/', path);
+    Lang.initialized = true;
+    this.setIndex();
+    this.importLang();
+  }
+
+  private setIndex() {
+    MCFunction('__lib/lang/set_index', () => {
+      LANGUAGES.forEach((lang, index) => {
+        Lang.index.select(index.toString()).set(lang);
+      })
+
     }, { runOnLoad: true });
   }
 
-  public static emit<T extends Source>(
-    f: (t: T) => any
-  ) {
-    for (const lang of Lang.langs) {
-      _.if(Lang.score['=='](INDEXER[lang]), () => {
-        const translation = Lang.cache[lang];
-        if (!translation) throw new Error(`Lang ${lang} is not registered. Verify that you run Lang.load before.`);
-        f(translation as T);
-      });
-    }
+  private importLang() {
+    MCFunction('__lib/lang/import_lang', () => {
+      for (const [lang, translation] of Object.entries(this.data)) {
+        Lang.dict.select(lang).set(translation as { [k in string]: any });
+      }
+    }, { runOnLoad: true });
   }
+
+  /** Put `import.meta.url + 'folder'` in the path field */
+  public static async get<S extends Translation>(
+    path: string,
+    sourceLang: S,
+    languages: readonly Language[] = LANGUAGES
+  ): Promise<Lang<S>> {
+    if (Lang.initialized) throw new Error('Lang.get can only be used one time.');
+
+    const translations: Record<string, Translation> = {};
+    for (const l of languages) {
+      const { default: lang } = await import(new URL('./lang/', path) + `${l}.ts`);
+      const translation = (lang as Translation);
+      console.log(translation);
+      translations[l] = translation;
+    }
+
+    return new Lang<S>(path, sourceLang, translations, languages);
+  }
+
+  public load<K extends keyof S>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+    // if (typeof this.source[key] === 'string') return this.fromString(key);
+    // else return this.fromFunction(key, ...args);
+    return this.fromString(key);
+  }
+
+  private static nameFromScore(out: DataPointClass) {
+    const fn = MCFunction('__lib/lang/name_from_score', () => {
+      raw(`$data modify storage ${out.currentTarget} ${out.path} set from storage ${this.index.currentTarget} ${this.index.path}.$(s)`);
+    }, { onConflict: 'ignore' });
+
+    const s = this.temp.select('s').set(this.langSelected);
+    functionCmd(fn, 'with', this.temp);
+    return out;
+  }
+
+
+  private fromString(_key: keyof S): DataPointClass {
+    const name = Lang.nameFromScore(Lang.temp.select('name'));
+    const out = Lang.temp.select('out');
+    const key = Lang.temp.select('key').set(String(_key));
+
+    const select = MCFunction(`__lib/lang/select`, () => {
+      raw(`$data modify storage ${out.currentTarget} ${out.path} set from storage ${Lang.dict.currentTarget} ${Lang.dict.path}.$(name).$(key)`);
+    });
+
+    functionCmd(select, 'with', Lang.temp);
+
+    return out;
+  }
+
+  // private fromFunction<K extends keyof S>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+
+  // }
+
 }
