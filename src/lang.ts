@@ -1,4 +1,4 @@
-import { _, Data, DataPointClass, defaultNamespace, Macro as $, Objective, Score, MCFunction, raw, functionCmd, NBT } from "sandstone";
+import { _, Data, DataPointClass, defaultNamespace, Macro as $, Objective, Score, MCFunction, raw, functionCmd, NBT, NonEmptyString } from "sandstone";
 
 export const LANGUAGES = [
   'en_us',
@@ -14,8 +14,14 @@ export const LANGUAGES = [
   'ja_jp',
 ] as const;
 
-type LangFunction = (...args: any[]) => unknown;
-export type Translation = Record<string, string | LangFunction>
+type LangStringTemplate = { strings: TemplateStringsArray, args: any[] }
+export function LangTemplate(strings: TemplateStringsArray, ...args: any[]): LangStringTemplate {
+  return { strings, args };
+}
+
+type LangFunction = (...args: any[]) => LangStringTemplate;
+export type Translation = Record<string, string | LangFunction>;
+
 export type Language = typeof LANGUAGES[number];
 
 const NAMESPACE = defaultNamespace.toString();
@@ -34,19 +40,17 @@ export class Lang<S extends Translation> {
 
   private static langSelected = Objective.create('global.lang', undefined, undefined, { useDefaultNamespace: false })('@p');
 
+  private translations!: Record<string, Translation>;
   private source: S;
-  private path: URL;
   private languages: readonly Language[];
-  private data!: Record<string, Translation>;
+  private importFn = MCFunction('__lib/lang/import', { runOnLoad: true });
 
-  private constructor(path: string, sourceLang: S, translations: Record<string, Translation>, languages: readonly Language[]) {
-    this.source = sourceLang;
-    this.data = translations;
-    this.languages = languages;
-    this.path = new URL('./lang/', path);
+  private constructor(source: S, langauges: readonly Language[], translations: Record<string, Translation>) {
     Lang.initialized = true;
+    this.source = source;
+    this.languages = langauges;
+    this.translations = translations
     this.setIndex();
-    this.importLang();
   }
 
   private setIndex() {
@@ -54,22 +58,17 @@ export class Lang<S extends Translation> {
       LANGUAGES.forEach((lang, index) => {
         Lang.index.select(index.toString()).set(lang);
       })
-
     }, { runOnLoad: true });
   }
 
-  private importLang() {
-    MCFunction('__lib/lang/import_lang', () => {
-      for (const [lang, translation] of Object.entries(this.data)) {
-        Lang.dict.select(lang).set(translation as { [k in string]: any });
-      }
-    }, { runOnLoad: true });
+  private static toFunc(s: string) {
+    return s.replace('.', '/');
   }
 
-  /** Put `import.meta.url + 'folder'` in the path field */
+  /** Put `import.meta.url` in the path field */
   public static async get<S extends Translation>(
     path: string,
-    sourceLang: S,
+    source: S,
     languages: readonly Language[] = LANGUAGES
   ): Promise<Lang<S>> {
     if (Lang.initialized) throw new Error('Lang.get can only be used one time.');
@@ -82,30 +81,40 @@ export class Lang<S extends Translation> {
       translations[l] = translation;
     }
 
-    return new Lang<S>(path, sourceLang, translations, languages);
+    return new Lang<S>(source, languages, translations);
   }
 
-  public load<K extends keyof S>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
-    // if (typeof this.source[key] === 'string') return this.fromString(key);
-    // else return this.fromFunction(key, ...args);
-    return this.fromString(key);
+  public load<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+    if (typeof this.source[key] === 'string') return this.fromString(key);
+    else return this.fromFunction(key, ...args);
   }
 
-  private static nameFromScore(out: DataPointClass) {
+  private static getLangName(out: DataPointClass) {
     const fn = MCFunction('__lib/lang/name_from_score', () => {
       raw(`$data modify storage ${out.currentTarget} ${out.path} set from storage ${this.index.currentTarget} ${this.index.path}.$(s)`);
     }, { onConflict: 'ignore' });
 
-    const s = this.temp.select('s').set(this.langSelected);
+    this.temp.select('s').set(this.langSelected);
     functionCmd(fn, 'with', this.temp);
     return out;
   }
 
+  private importedString = new Set<keyof S>();
+  private fromString<K extends keyof S & string>(key: K): DataPointClass {
+    if (!(key in this.importedString)) {
+      for (const lang of this.languages) {
+        const slot = Lang.dict.select(lang).select(String(key));
+        const value = this.translations[lang][key] as string;
 
-  private fromString(_key: keyof S): DataPointClass {
-    const name = Lang.nameFromScore(Lang.temp.select('name'));
+        const cmd = () => slot.set(value);
+        this.importFn.push(cmd);
+      }
+    }
+
+    Lang.getLangName(Lang.temp.select('name'));
     const out = Lang.temp.select('out');
-    const key = Lang.temp.select('key').set(String(_key));
+    Lang.temp.select('key').set(String(key));
+
 
     const select = MCFunction(`__lib/lang/select`, () => {
       raw(`$data modify storage ${out.currentTarget} ${out.path} set from storage ${Lang.dict.currentTarget} ${Lang.dict.path}.$(name).$(key)`);
@@ -116,8 +125,46 @@ export class Lang<S extends Translation> {
     return out;
   }
 
-  // private fromFunction<K extends keyof S>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+  private importedFn = new Set<keyof S>();
+  private fromFunction<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+    const out = Lang.temp.select('out');
+    const dynamicDict = `__lib/lang/dynamic_dict/${Lang.toFunc(key)}`;
+    const argKeys = args.map((_, i) => `arg_${i}`);
 
-  // }
+    if (!(key in this.importedFn)) {
+      for (const lang of this.languages) {
+        MCFunction(`${dynamicDict}/${lang}`, () => {
+          const value = (this.translations[lang][key] as LangFunction)(...args);
+          const s = Lang.templateToString(value, argKeys);
+          // console.log(s);
+          raw(`$data modify storage ${out.currentTarget} ${out.path} set value ${s}`);
+        });
+      }
+    }
 
+    const argsDataPoint = Lang.temp.select('args');
+    for (let i = 0; i < args.length; i++) {
+      argsDataPoint.select(argKeys[i]).set(args[i]);
+    }
+
+    Lang.getLangName(Lang.temp.select('name'));
+    const run = MCFunction(`__lib/lang/dynamic_run/${key}`, () => {
+      raw(`$function ${NAMESPACE}:${dynamicDict}/$(name) with storage ${argsDataPoint.currentTarget} ${argsDataPoint.path}`);
+    }, { onConflict: 'ignore' });
+    functionCmd(run, 'with', Lang.temp);
+
+    return out;
+  }
+
+  private static templateToString(l: LangStringTemplate, argKeys: string[]): string {
+    let s = '';
+    for (let i = 0; i < l.strings.length; i++) {
+      s += l.strings[i];
+      if (i < l.args.length) {
+        s += `$(${argKeys[i]})`;
+      }
+    }
+
+    return s;
+  }
 }
