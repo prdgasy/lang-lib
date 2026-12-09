@@ -1,7 +1,7 @@
 {
-  "name": "@prodigelib/LangLib",
-  "@": "github:prdgasy/LangLib",
-  "version": "1.0.0",
+  "name": "@prodigelib/lang-lib",
+  "@prodigelib/lang-lib": "github:prdgasy/lang-lib",
+  "version": "1.1.0",
   "description": "A pack created with Sandstone",
   "type": "module",
   "module": "src/test.ts",

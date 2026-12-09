@@ -13,23 +13,18 @@ export const LANGUAGES = [
   'ko_kr',
   'ja_jp',
 ] as const;
+const NAMESPACE = defaultNamespace.toString();
+
+type LangFunction = (...args: any[]) => LangStringTemplate;
+type Language = typeof LANGUAGES[number];
+type LoadArgs<T> = T extends LangFunction ? Parameters<T> : [];
+
+export type Translation = Record<string, string | LangFunction>;
 
 type LangStringTemplate = { strings: TemplateStringsArray, args: any[] }
 export function LangTemplate(strings: TemplateStringsArray, ...args: any[]): LangStringTemplate {
   return { strings, args };
 }
-
-type LangFunction = (...args: any[]) => LangStringTemplate;
-export type Translation = Record<string, string | LangFunction>;
-
-export type Language = typeof LANGUAGES[number];
-
-const NAMESPACE = defaultNamespace.toString();
-
-
-type LoadArgs<T> =
-  T extends LangFunction ? Parameters<T> : [];
-
 
 export class Lang<S extends Translation> {
   private static initialized = false;
@@ -66,7 +61,7 @@ export class Lang<S extends Translation> {
   }
 
   /** Put `import.meta.url` in the path field */
-  public static async get<S extends Translation>(
+  public static async load<S extends Translation>(
     path: string,
     source: S,
     languages: readonly Language[] = LANGUAGES
@@ -84,7 +79,7 @@ export class Lang<S extends Translation> {
     return new Lang<S>(source, languages, translations);
   }
 
-  public load<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+  public get<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
     if (typeof this.source[key] === 'string') return this.fromString(key);
     else return this.fromFunction(key, ...args);
   }
