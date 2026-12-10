@@ -5,6 +5,8 @@ import SOURCELANG from './lang/en_us.ts';
 const lang = await Lang.load(import.meta.url, SOURCELANG, ['en_us', 'fr_fr']);
 
 MCFunction('test', () => {
-  lang.get("a", DataVariable("x"));
-  lang.get("b", 5);
+  const a = lang.get("a");
+  const b = lang.get("a");
+
+  tellraw('@p', [a, b]);
 });

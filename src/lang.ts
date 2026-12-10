@@ -28,12 +28,12 @@ export function LangTemplate(strings: TemplateStringsArray, ...args: any[]): Lan
 
 export class Lang<S extends Translation> {
   private static initialized = false;
-  private static st = Data('storage', `${NAMESPACE}:lib`, 'lang');
+  private static st = Data('storage', `${NAMESPACE}:__lib`, 'lang');
   private static dict = this.st.select('dict');
   private static temp = this.st.select('temp');
   private static index = Lang.st.select('index');
 
-  private static langSelected = Objective.create('global.lang', undefined, undefined, { useDefaultNamespace: false })('@p');
+  private static langSelected = Objective.create('global.lang', 'dummy', 'Lang Selected', { useDefaultNamespace: false })('@p');
 
   private translations!: Record<string, Translation>;
   private source: S;
@@ -79,7 +79,16 @@ export class Lang<S extends Translation> {
     return new Lang<S>(source, languages, translations);
   }
 
+  private keyUsage: Record<string, number> = {};
+
+  private out<K extends keyof S & string>(key: K) {
+    return Lang.temp.select(`out`).select(key).select(String(this.keyUsage[key]));
+  }
+
   public get<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
+    if (this.keyUsage[key] !== undefined) this.keyUsage[key] += 1;
+    else this.keyUsage[key] = 1;
+
     if (typeof this.source[key] === 'string') return this.fromString(key);
     else return this.fromFunction(key, ...args);
   }
@@ -107,11 +116,11 @@ export class Lang<S extends Translation> {
     }
 
     Lang.getLangName(Lang.temp.select('name'));
-    const out = Lang.temp.select('out');
+    const out = this.out(key);
     Lang.temp.select('key').set(String(key));
 
 
-    const select = MCFunction(`__lib/lang/select`, () => {
+    const select = MCFunction(`__lib/lang/select/${key}/${this.keyUsage[key]}`, () => {
       raw(`$data modify storage ${out.currentTarget} ${out.path} set from storage ${Lang.dict.currentTarget} ${Lang.dict.path}.$(name).$(key)`);
     });
 
@@ -122,7 +131,7 @@ export class Lang<S extends Translation> {
 
   private importedFn = new Set<keyof S>();
   private fromFunction<K extends keyof S & string>(key: K, ...args: LoadArgs<S[K]>): DataPointClass {
-    const out = Lang.temp.select('out');
+    const out = this.out(key);
     const dynamicDict = `__lib/lang/dynamic_dict/${Lang.toFunc(key)}`;
     const argKeys = args.map((_, i) => `arg_${i}`);
 
@@ -131,7 +140,6 @@ export class Lang<S extends Translation> {
         MCFunction(`${dynamicDict}/${lang}`, () => {
           const value = (this.translations[lang][key] as LangFunction)(...args);
           const s = Lang.templateToString(value, argKeys);
-          // console.log(s);
           raw(`$data modify storage ${out.currentTarget} ${out.path} set value ${s}`);
         });
       }
@@ -153,6 +161,7 @@ export class Lang<S extends Translation> {
 
   private static templateToString(l: LangStringTemplate, argKeys: string[]): string {
     let s = '';
+
     for (let i = 0; i < l.strings.length; i++) {
       s += l.strings[i];
       if (i < l.args.length) {
